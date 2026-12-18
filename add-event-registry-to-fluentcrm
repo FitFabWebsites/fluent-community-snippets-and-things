@@ -1,0 +1,81 @@
+<?php
+/**
+ * Snippet: Sync event registrations to FluentCRM
+ *
+ * - New contacts: created with 'subscribed' status + both tags
+ * - Existing contacts: only the event-specific tag is added
+ *
+ * Add this via Fluent Snippets (Run Everywhere).
+ */
+
+add_action('fca_events_registration_completed', function ($registration_id, $payload) {
+
+    // Guard: FluentCRM must be active
+    if (!class_exists('FluentCrm\App\Models\Subscriber')) {
+        return;
+    }
+
+    // --- Configuration ---
+    $list_ids = []; // TODO: add your FluentCRM list ID(s), e.g. [3]
+
+    // --- Contact data ---
+    $email = $payload['user_email'] ?? '';
+    if (empty($email)) {
+        return;
+    }
+
+    // --- Event tag (always applied) ---
+    $event       = get_post($payload['event_id'] ?? 0);
+    $event_slug  = $event ? $event->post_name : 'unknown';
+    $event_title = $payload['event_title'] ?? $event_slug;
+
+    $event_tag = \FluentCrm\App\Models\Tag::firstOrCreate(
+        ['slug'  => 'event-' . $event_slug],
+        ['title' => 'Event: ' . $event_title]
+    );
+
+    // --- Check if contact already exists in FluentCRM ---
+    $existing = \FluentCrm\App\Models\Subscriber::where('email', $email)->first();
+
+    if ($existing) {
+        // Existing contact: only attach the event-specific tag
+        $existing->attachTags([$event_tag->id]);
+        return;
+    }
+
+    // --- New contact: build profile from WP user or registration payload ---
+    $user_name  = $payload['user_name'] ?? '';
+    $name_parts = explode(' ', trim($user_name), 2);
+    $first_name = $name_parts[0] ?? '';
+    $last_name  = $name_parts[1] ?? '';
+
+    if (!empty($payload['user_id'])) {
+        $wp_user = get_userdata($payload['user_id']);
+        if ($wp_user) {
+            $first_name = $wp_user->first_name ?: $first_name;
+            $last_name  = $wp_user->last_name  ?: $last_name;
+        }
+    }
+
+    // Tracking tag: marks contacts added via event registration (new contacts only)
+    $tracking_tag = \FluentCrm\App\Models\Tag::firstOrCreate(
+        ['slug'  => 'added-via-event-registration'],
+        ['title' => 'Added via Event Registration']
+    );
+
+    $tag_ids = array_values(array_filter([
+        $event_tag->id    ?? null,
+        $tracking_tag->id ?? null,
+    ]));
+
+    \FluentCrm\App\Models\Subscriber::updateOrCreate([
+        'email'      => $email,
+        'first_name' => $first_name,
+        'last_name'  => $last_name,
+        'status'     => 'subscribed',
+        'lists'      => $list_ids,
+        'tags'       => $tag_ids,
+    ]);
+
+}, 10, 2);
+?>
